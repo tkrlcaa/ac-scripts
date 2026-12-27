@@ -1,0 +1,446 @@
+-- DRIVE PLUGINS - BY @IIMOOV (online script version)
+
+local THEME = {
+    accent    = rgbm(1.0, 0.45, 0.0, 1.0),
+    accentHi  = rgbm(1.0, 0.65, 0.1, 1.0),
+    yellow    = rgbm(1.0, 0.8, 0.0, 1.0),
+    bg        = rgbm(0.05, 0.05, 0.05, 0.95),
+    bgHover   = rgbm(0.18, 0.18, 0.18, 1.0),
+    textMuted = rgbm(0.55, 0.55, 0.55, 1.0),
+    textHi    = rgbm(1.0, 1.0, 1.0, 1.0),
+    good      = rgbm(0.2, 1.0, 0.3, 1.0),
+    bad       = rgbm(1.0, 0.25, 0.25, 1.0),
+    btnRed    = rgbm(0.6, 0.15, 0.15, 1.0),
+    btnGreen  = rgbm(0.15, 0.5, 0.15, 1.0),
+}
+
+
+-- Values come from the server's [SCRIPT_...] section, so players cannot change them
+local srv = ac.configValues({
+    boostKey = 'M', boostSpeed = 300, minSpeed = 50,
+    cooldown = 20, ghost = 1, ghostTime = 10,
+})
+local cfg = {
+    boostKey = string.byte(string.upper(srv.boostKey)),
+    targetSpeed = srv.boostSpeed, minSpeed = srv.minSpeed,
+    cooldownTime = srv.cooldown, ghostEnabled = srv.ghost ~= 0, ghostTime = srv.ghostTime,
+}
+
+local tp = ac.storage {
+    slot_T = '', slot_U = '', slot_O = '', slot_K = '', slot_L = '',
+    launchSpeed = 240, hotkeys = true,
+}
+
+local ui_launch = tp.launchSpeed
+
+local extraKeys    = { "extraA","extraB","extraC","extraD","extraE","extraF","extraG","extraH","extraI" }
+local EXTRA_LABELS = { 'A','B','C','D','E','F','G','H','I' }
+local extraLocked  = {}
+local extraStore   = ac.storage{ mask = '000000000' }  
+
+local function setExtra(idx, state)
+    if pcall(ac.ext_setExtraSwitch, idx, state, 0) then return end
+    pcall(ac.setExtraSwitch, idx, state, 0)
+end
+
+local function extraSave()
+    local t = {}
+    for i = 1, #extraKeys do t[i] = extraLocked[i] and '1' or '0' end
+    extraStore.mask = table.concat(t)
+end
+
+do 
+    local m = extraStore.mask or ''
+    for i = 1, #extraKeys do extraLocked[i] = (m:sub(i, i) == '1') end
+end
+
+local function extraApply()
+    local car = ac.getCar(0)
+    if not car then return end
+    for i = 1, #extraKeys do
+        if extraLocked[i] and car[extraKeys[i]] ~= true then
+            setExtra(i - 1, true)
+        end
+    end
+end
+
+local function extraToggle(i)
+    extraLocked[i] = not extraLocked[i]
+    setExtra(i - 1, extraLocked[i])
+    extraSave()
+end
+
+local MAP_H = 300
+local M = {
+    timer = 0, cooldown = 3,
+    stuff = {},
+    padding = vec2(30 * 3, 50 * 3),
+    ts = 10, first = true,
+    current = nil, imgsize = nil, cfgoffset = nil,
+    scale = nil, cfgscale = nil, size = nil,
+}
+M.offsets = M.padding * -0.5
+local m_pos3, m_dir3 = vec3(), vec3()
+local m_pos2, m_dir2, m_dir2x = vec2(), vec2(), vec2()
+
+local mapPath = nil
+local function loadMap()
+    local base = ac.getFolder(ac.FolderID.ContentTracks) .. '/' .. ac.getTrackFullID('/')
+    mapPath = base .. '/map.png'
+    for a, b in ac.INIConfig.load(base .. '/data/map.ini'):serialize():gmatch("([_%a]+)=([-%d.]+)") do
+        M.stuff[a] = tonumber(b)
+    end
+    if M.stuff.X_OFFSET and M.stuff.Z_OFFSET then
+        M.cfgoffset = vec2(M.stuff.X_OFFSET, M.stuff.Z_OFFSET)
+    end
+end
+pcall(loadMap)
+
+local function checkMapImage()
+    if M.current or not mapPath then return end
+    local size = ui.imageSize(mapPath)
+    if size and size.x > 0 then M.current, M.imgsize = mapPath, size end
+end
+
+local function physicsBlocked()
+    return physics.allowed ~= nil and not physics.allowed()
+end
+
+local cooldown, ghostTimer, ghostActive, lastKeyDown = 0, 0, false, false
+local tpLastState = {}
+
+
+local KEY_LIST = {
+    {code=20,  name='CAPS LOCK'}, {code=9,  name='TAB'},   {code=32, name='SPACE'},
+    {code=66,  name='B'}, {code=67, name='C'}, {code=71, name='G'}, {code=72, name='H'},
+    {code=74,  name='J'}, {code=75, name='K'}, {code=76, name='L'}, {code=77, name='M'},
+    {code=78,  name='N'}, {code=82, name='R'}, {code=84, name='T'}, {code=86, name='V'},
+    {code=88,  name='X'}, {code=89, name='Y'}, {code=90, name='Z'},
+    {code=112, name='F1'}, {code=113, name='F2'}, {code=114, name='F3'},
+    {code=115, name='F4'}, {code=116, name='F5'}, {code=117, name='F6'},
+}
+local function keyName(code)
+    for _, k in ipairs(KEY_LIST) do if k.code == code then return k.name end end
+    return 'KEY ' .. tostring(code)
+end
+
+local TP_SLOTS = {
+    {key='T', code=string.byte('T'), launch=false},
+    {key='U', code=string.byte('U'), launch=false},
+    {key='O', code=string.byte('O'), launch=false},
+    {key='K', code=string.byte('K'), launch=false},
+    {key='L', code=string.byte('L'), launch=true},
+}
+
+local function isTyping()
+    if ac.getUI().wantCaptureKeyboard then return true end
+    if type(ui.wantCaptureKeyboard) == 'function' and ui.wantCaptureKeyboard() then return true end
+    if type(ui.keyboardWantCapture) == 'function' and ui.keyboardWantCapture() then return true end
+    if type(ac.isChatOpen) == 'function' and ac.isChatOpen() then return true end
+    return false
+end
+
+local function applyBoost()
+    local car = ac.getCar(0)
+    if not car then return false end
+    if physicsBlocked() then
+        ui.toast(ui.Icons.Warning, 'DRIVE: Physics is locked on this server')
+        return false
+    end
+    if car.speedKmh < cfg.minSpeed then
+        ui.toast(ui.Icons.Warning, string.format('DRIVE: Speed must be over %d km/h', cfg.minSpeed))
+        return false
+    end
+    physics.setCarVelocity(0, car.look * (cfg.targetSpeed / 3.6))
+    if cfg.ghostEnabled then
+        if not ghostActive then
+            ghostActive = true
+            physics.disableCarCollisions(0, true, true)
+            ui.toast(ui.Icons.Warning, string.format('DRIVE: No Collision ON (%ds)', cfg.ghostTime))
+        end
+        ghostTimer = cfg.ghostTime
+    end
+    ui.toast(ui.Icons.Confirm, string.format('DRIVE: Boost %d km/h', cfg.targetSpeed))
+    return true
+end
+
+local function slotSave(key)
+    local car = ac.getCar(0)
+    if not car then return end
+    tp['slot_' .. key] = string.format('%.3f,%.3f,%.3f|%.3f,%.3f,%.3f|%.3f,%.3f,%.3f',
+        car.position.x, car.position.y, car.position.z,
+        car.look.x, car.look.y, car.look.z,
+        car.up.x, car.up.y, car.up.z)
+    ui.toast(ui.Icons.Confirm, 'DRIVE: Saved Point ' .. key)
+end
+
+local function slotClear(key)
+    tp['slot_' .. key] = ''
+    ui.toast(ui.Icons.Trash, 'DRIVE: Cleared ' .. key)
+end
+
+local function slotTeleport(key, launch)
+    local data = tp['slot_' .. key] or ''
+    if data == '' then
+        ui.toast(ui.Icons.Warning, 'DRIVE: Slot ' .. key .. ' is empty')
+        return
+    end
+    local px, py, pz, lx, ly, lz, ux, uy, uz =
+        data:match('([^,]+),([^,]+),([^,]+)|([^,]+),([^,]+),([^,]+)|([^,]+),([^,]+),([^,]+)')
+    if not (px and lx and ux) then return end
+    local pos  = vec3(tonumber(px), tonumber(py), tonumber(pz))
+    local look = vec3(tonumber(lx), tonumber(ly), tonumber(lz))
+    local up   = vec3(tonumber(ux), tonumber(uy), tonumber(uz))
+    physics.setCarVelocity(0, vec3(0, 0, 0))
+    physics.setCarPosition(0, pos, -look, up)
+    if launch then
+        physics.setCarVelocity(0, look * (tp.launchSpeed / 3.6))
+        ui.toast(ui.Icons.Compass, string.format('DRIVE: Launch %d km/h', tp.launchSpeed))
+    else
+        ui.toast(ui.Icons.Location, 'DRIVE: Teleport [' .. key .. ']')
+    end
+end
+
+function script.update(dt)
+    if cooldown > 0 then cooldown = cooldown - dt end
+    if M.timer > 0 then M.timer = M.timer - dt end
+
+    if ghostTimer > 0 then
+        ghostTimer = ghostTimer - dt
+        if ghostTimer <= 0 and ghostActive then
+            ghostActive = false
+            physics.disableCarCollisions(0, false, true)
+            ui.toast(ui.Icons.Info, 'DRIVE: Collision Restored')
+        end
+    end
+
+    extraApply()  
+
+    if isTyping() then
+        lastKeyDown = false
+        for _, s in ipairs(TP_SLOTS) do tpLastState[s.key] = false end
+        return
+    end
+
+    local down = ui.keyboardButtonDown(cfg.boostKey)
+    if down and not lastKeyDown and cooldown <= 0 then
+        if applyBoost() then cooldown = cfg.cooldownTime end
+    end
+    lastKeyDown = down
+
+    if tp.hotkeys then
+        for _, s in ipairs(TP_SLOTS) do
+            local d = ui.keyboardButtonDown(s.code)
+            if d and not tpLastState[s.key] then slotTeleport(s.key, s.launch) end
+            tpLastState[s.key] = d
+        end
+    end
+end
+
+local function drawBoostTab()
+    local car      = ac.getCar(0)
+    local curSpeed = car and car.speedKmh or 0
+
+    ui.text('Current Speed:'); ui.sameLine()
+    ui.textColored(string.format('%.0f km/h', curSpeed), curSpeed >= cfg.minSpeed and THEME.good or THEME.bad)
+    ui.text('Target Speed:');  ui.sameLine()
+    ui.textColored(string.format('%d km/h', cfg.targetSpeed), THEME.accent)
+    ui.text('Boost Key:');     ui.sameLine()
+    ui.textColored('[ ' .. keyName(cfg.boostKey) .. ' ]', THEME.accentHi)
+
+    ui.dummy(vec2(0, 8))
+    if cooldown > 0 then
+        ui.textColored(string.format('COOLDOWN  %.1fs', cooldown), THEME.bad)
+    elseif curSpeed < cfg.minSpeed then
+        ui.textColored(string.format('READY  (need > %d km/h)', cfg.minSpeed), THEME.textMuted)
+    else
+        ui.textColored('READY', THEME.good)
+    end
+    if ghostActive then ui.sameLine(); ui.textColored(string.format('|  GHOST %.0fs', ghostTimer), THEME.accentHi) end
+
+    ui.dummy(vec2(0, 10)); ui.separator(); ui.dummy(vec2(0, 6))
+    if cooldown > 0 then
+        ui.pushStyleColor(ui.StyleColor.Button, THEME.bgHover)
+        ui.pushStyleColor(ui.StyleColor.ButtonHovered, THEME.bgHover)
+        ui.pushStyleColor(ui.StyleColor.ButtonActive, THEME.bgHover)
+        ui.pushStyleColor(ui.StyleColor.Text, THEME.textMuted)
+        ui.button(string.format('COOLDOWN  %.1fs', cooldown), vec2(-1, 40))
+        ui.popStyleColor(4)
+    else
+        ui.pushStyleColor(ui.StyleColor.Button, THEME.accent)
+        ui.pushStyleColor(ui.StyleColor.ButtonHovered, THEME.accentHi)
+        ui.pushStyleColor(ui.StyleColor.ButtonActive, THEME.accentHi)
+        if ui.button('TRIGGER BOOST', vec2(-1, 40)) then
+            if applyBoost() then cooldown = cfg.cooldownTime end
+        end
+        ui.popStyleColor(3)
+    end
+    ui.dummy(vec2(0, 4))
+    ui.textColored('Tip: press the boost key anywhere in-game.', THEME.textMuted)
+end
+
+local function drawMapTab()
+    checkMapImage()
+    ui.dummy(vec2(0, 4))
+    if not M.current or not M.imgsize or not M.cfgoffset then
+        ui.textColored('Error: Track map data not found.', THEME.accent)
+        ui.textColored('Make sure map.png and data/map.ini exist for this track.', THEME.textMuted)
+        return
+    end
+
+    if M.timer > 0 then
+        ui.textColored('Cooldown: ' .. math.round(M.timer, 1) .. 's', THEME.accent)
+    else
+        ui.textColored('Double-Click on map to teleport  |  Scroll to zoom', THEME.textHi)
+    end
+    ui.dummy(vec2(0, 5))
+
+    ui.childWindow('##mapforcamera', vec2(-1, MAP_H), function()
+        if ac.getPatchVersionCode() < 2000 then
+            ui.textColored('Requires CSP version 2000+', THEME.accent); return
+        end
+
+        if M.first then
+            M.scale    = math.min((ui.windowWidth() - M.padding.x) / M.imgsize.x, (MAP_H - M.padding.y) / M.imgsize.y)
+            M.cfgscale = M.scale / (M.stuff.SCALE_FACTOR or 1)
+            M.size     = M.imgsize * M.scale
+            if ui.isImageReady(M.current) then M.first = false end
+        end
+
+        if M.current and M.size then
+            ui.drawImage(M.current, -M.offsets, -M.offsets + M.size)
+        end
+
+        if ui.windowHovered() and M.size then
+            if ac.getUI().mouseWheel ~= 0 then
+                local old = M.size
+                M.scale    = M.scale * (1 + ac.getUI().mouseWheel * 0.15)
+                M.size     = M.imgsize * M.scale
+                M.cfgscale = M.scale / (M.stuff.SCALE_FACTOR or 1)
+                M.offsets  = (M.offsets + (M.size - old) * (M.offsets + ui.mouseLocalPos()) / old)
+            end
+        end
+
+        for i = ac.getSim().carsCount - 1, 1, -1 do
+            local car = ac.getCar(i)
+            if car and car.isConnected and (not car.isHidingLabels) then
+                local p3, d3 = car.position, car.look
+                m_pos2:set(p3.x, p3.z):add(M.cfgoffset):scale(M.cfgscale):add(-M.offsets)
+                m_dir2:set(d3.x, d3.z)
+                m_dir2x:set(d3.z, -d3.x)
+                ui.drawTriangleFilled(m_pos2 + m_dir2 * M.ts, m_pos2 - m_dir2 * M.ts - m_dir2x * M.ts * 0.75, m_pos2 - m_dir2 * M.ts + m_dir2x * M.ts * 0.75, rgbm(1, 0, 0, 1))
+            end
+        end
+
+        m_pos3 = ac.getCameraPosition()
+        m_pos2:set(m_pos3.x, m_pos3.z):add(M.cfgoffset):scale(M.cfgscale):add(-M.offsets)
+        m_dir3 = ac.getCameraForward()
+        m_dir2 = vec2(m_dir3.x, m_dir3.z):normalize()
+        m_dir2x:set(m_dir3.z, -m_dir3.x):normalize()
+        ui.drawTriangleFilled(m_pos2 + m_dir2 * M.ts, m_pos2 - m_dir2 * M.ts - m_dir2x * M.ts * 0.75, m_pos2 - m_dir2 * M.ts + m_dir2x * M.ts * 0.75, THEME.accent)
+
+        if ui.mouseDoubleClicked(ui.MouseButton.Left) and ui.windowHovered() and M.timer <= 0 then
+            local cp = (ui.mouseLocalPos() + M.offsets) / M.cfgscale - M.cfgoffset
+            local hit = physics.raycastTrack(vec3(cp.x, 2000, cp.y), vec3(0, -1, 0), 3000)
+            if hit ~= -1 then
+                physics.setCarPosition(0, vec3(cp.x, 2000 - hit + 0.5, cp.y), ac.getCameraForward())
+                M.timer = M.cooldown
+                ui.toast(ui.Icons.Compass, 'DRIVE: Teleported to map point')
+            end
+        end
+
+
+        ui.invisibleButton('###mapclick', ui.windowSize())
+        if ui.mouseDown() and ui.itemHovered() then M.offsets = M.offsets - ui.mouseDelta() end
+    end)
+    ui.dummy(vec2(0, 5))
+end
+
+local function drawTpRow(s)
+    local isSet = (tp['slot_' .. s.key] or '') ~= ''
+    ui.textColored('[' .. s.key .. ']', isSet and THEME.good or THEME.textMuted)
+    ui.sameLine(48)
+    ui.pushStyleColor(ui.StyleColor.Button, THEME.btnGreen)
+    if ui.button('SAVE##' .. s.key, vec2(60, 22)) then slotSave(s.key) end
+    ui.popStyleColor()
+    ui.sameLine()
+    ui.pushStyleColor(ui.StyleColor.Button, s.launch and THEME.accent or THEME.bgHover)
+    if ui.button((s.launch and 'LAUNCH' or 'TP') .. '##' .. s.key, vec2(72, 22)) then slotTeleport(s.key, s.launch) end
+    ui.popStyleColor()
+    ui.sameLine()
+    ui.pushStyleColor(ui.StyleColor.Button, THEME.btnRed)
+    if ui.button('X##' .. s.key, vec2(26, 22)) then slotClear(s.key) end
+    ui.popStyleColor()
+end
+
+local function drawSaveTab()
+    ui.dummy(vec2(0, 4))
+    ui.textColored('Save your car position, teleport back anytime.', THEME.textMuted)
+    ui.dummy(vec2(0, 6))
+
+    ui.textColored('MEMORY SLOTS', THEME.accent)
+    ui.dummy(vec2(0, 3))
+    for _, s in ipairs(TP_SLOTS) do if not s.launch then drawTpRow(s); ui.dummy(vec2(0, 2)) end end
+
+    ui.dummy(vec2(0, 5)); ui.separator(); ui.dummy(vec2(0, 5))
+    ui.textColored('LAUNCH SPAWN (teleport + speed)', THEME.accent)
+    ui.dummy(vec2(0, 3))
+    for _, s in ipairs(TP_SLOTS) do if s.launch then drawTpRow(s); ui.dummy(vec2(0, 4)) end end
+    ui.setNextItemWidth(220)
+    ui_launch = ui.slider('##lspd', ui_launch, 60, 350, 'Launch Speed: %.0f km/h'); tp.launchSpeed = math.round(ui_launch)
+
+    ui.dummy(vec2(0, 6)); ui.separator(); ui.dummy(vec2(0, 4))
+    if ui.checkbox('Enable keyboard hotkeys', tp.hotkeys) then tp.hotkeys = not tp.hotkeys end
+    ui.textColored('Keys:  T-U-O-K = teleport   |   L = launch', THEME.textMuted)
+end
+
+local function drawExtrasTab()
+    ui.dummy(vec2(0, 4))
+    ui.textColored('Toggle car extras. They stay ON after teleport / boost.', THEME.textMuted)
+    ui.dummy(vec2(0, 6))
+    ui.textColored('CAR EXTRAS', THEME.accent)
+    ui.dummy(vec2(0, 4))
+
+    for i = 1, #extraKeys do
+        local on = extraLocked[i]
+        ui.pushStyleColor(ui.StyleColor.Button, on and THEME.accent or THEME.bgHover)
+        ui.pushStyleColor(ui.StyleColor.ButtonHovered, on and THEME.accentHi or THEME.bgHover)
+        ui.pushStyleColor(ui.StyleColor.ButtonActive, on and THEME.accentHi or THEME.bgHover)
+        if ui.button('EXTRA ' .. EXTRA_LABELS[i] .. '##ex' .. i, vec2(112, 34)) then
+            extraToggle(i)
+        end
+        ui.popStyleColor(3)
+        if i % 3 ~= 0 then ui.sameLine() end
+    end
+
+    ui.dummy(vec2(0, 8)); ui.separator(); ui.dummy(vec2(0, 4))
+    ui.textColored('Orange = ON. Only extras your car supports will react.', THEME.textMuted)
+    ui.dummy(vec2(0, 4))
+    ui.pushStyleColor(ui.StyleColor.Button, THEME.btnRed)
+    if ui.button('Turn all extras OFF', vec2(-1, 28)) then
+        for i = 1, #extraKeys do
+            if extraLocked[i] then extraLocked[i] = false; setExtra(i - 1, false) end
+        end
+        extraSave()
+    end
+    ui.popStyleColor()
+end
+
+local function drawWindow()
+    ui.textColored('By iiMoov', THEME.textMuted)
+    if physicsBlocked() then
+        ui.textColored('Physics is locked: boost and teleport will not work.', THEME.bad)
+    end
+    ui.separator()
+
+    ui.tabBar('drive_toolkit_tabs', function()
+        ui.tabItem('BOOST',    function() ui.dummy(vec2(0, 6)); drawBoostTab() end)
+        ui.tabItem('TELEPORT', function() drawMapTab() end)
+        ui.tabItem('SHADDAH',  function() drawSaveTab() end)
+        ui.tabItem('EXTRAS',   function() drawExtrasTab() end)
+    end)
+    return false
+end
+
+ui.registerOnlineExtra(ui.Icons.Compass, 'DRIVE Plugins', nil, drawWindow, nil,
+    ui.OnlineExtraFlags.Tool, ui.WindowFlags.None, vec2(400, 490))
