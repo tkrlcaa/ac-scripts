@@ -1,70 +1,290 @@
--- DRIVE PROBE: temporary test, shows what this CSP version accepts from online scripts
-local open, lastDown = false, false
-local result = 'Press a button'
-local check, wait = nil, 0
 
-local WORDS = { 'weather', 'time', 'sun', 'sky', 'fog', 'cloud', 'rain', 'wet', 'colorcorr', 'exposure' }
+--========================================================
+-- DRIVE WEATHER V2
+-- Assetto Corsa / Custom Shaders Patch
+-- Local visual color moods - player only
+--========================================================
 
-local function clock()
-    local sim = ac.getSim()
-    return string.format('%02d:%02d', sim.timeHours, sim.timeMinutes)
+local CONFIG = ac.configValues({
+  weatherKey = 'I'
+})
+
+local KEY = string.byte(string.upper(CONFIG.weatherKey or 'I')) or 73
+
+--========================================================
+-- COLOR PRESETS
+--========================================================
+
+local MOODS = {
+  {
+    name = 'NORMAL',
+    tint = {1.00, 1.00, 1.00},
+    sat = 1.00, con = 1.00
+  },
+  {
+    name = 'SUNRISE',
+    tint = {1.08, 0.92, 0.85},
+    sat = 1.05, con = 0.95
+  },
+  {
+    name = 'SUNSET',
+    tint = {1.15, 0.80, 0.55},
+    sat = 1.15, con = 1.05
+  },
+  {
+    name = 'GOLDEN HOUR',
+    tint = {1.15, 1.02, 0.78},
+    sat = 1.18, con = 1.08
+  },
+  {
+    name = 'EVENING',
+    tint = {0.60, 0.55, 0.75},
+    sat = 0.90, con = 1.00
+  },
+  {
+    name = 'NIGHT',
+    tint = {0.20, 0.25, 0.42},
+    sat = 0.65, con = 1.10
+  },
+  {
+    name = 'MIDNIGHT',
+    tint = {0.35, 0.42, 0.65},
+    sat = 0.75, con = 1.20
+  },
+  {
+    name = 'CLOUDY',
+    tint = {0.78, 0.81, 0.86},
+    sat = 0.55, con = 0.88
+  },
+  {
+    name = 'FOG CINEMA',
+    tint = {0.82, 0.88, 0.92},
+    sat = 0.72, con = 0.90
+  },
+  {
+    name = 'VIVID',
+    tint = {1.00, 1.00, 1.00},
+    sat = 1.35, con = 1.10
+  },
+  {
+    name = 'CINEMATIC',
+    tint = {0.92, 0.98, 1.08},
+    sat = 0.85, con = 1.18
+  },
+  {
+    name = 'TEAL ORANGE',
+    tint = {1.08, 0.92, 0.78},
+    sat = 1.20, con = 1.15
+  }
+}
+
+--========================================================
+-- STORAGE
+--========================================================
+
+local saved = ac.storage({
+  mood = 1,
+  light = 1.0,
+  saturation = 1.0,
+  contrast = 1.0,
+  smooth = true
+})
+
+saved.mood = math.max(1, math.min(#MOODS, math.floor(saved.mood or 1)))
+saved.light = math.max(0.4, math.min(1.6, saved.light or 1.0))
+saved.saturation = math.max(0.0, math.min(2.0, saved.saturation or 1.0))
+saved.contrast = math.max(0.5, math.min(1.8, saved.contrast or 1.0))
+
+--========================================================
+-- STATE
+--========================================================
+
+local open = false
+local lastDown = false
+
+local currentTint = {1, 1, 1}
+local currentSat = 1
+local currentCon = 1
+
+local targetTint = {1, 1, 1}
+local targetSat = 1
+local targetCon = 1
+
+--========================================================
+-- HELPERS
+--========================================================
+
+local function clamp(v, minV, maxV)
+  return math.max(minV, math.min(maxV, v))
 end
 
-local function scan()
-    local found = {}
-    local ok = pcall(function()
-        for name, value in pairs(ac) do
-            local low = tostring(name):lower()
-            for _, word in ipairs(WORDS) do
-                if type(value) == 'function' and low:find(word, 1, true) then
-                    found[#found + 1] = 'ac.' .. name
-                    break
-                end
-            end
-        end
-    end)
-    table.sort(found)
-    return ok, found
+local function updateTarget()
+  local mood = MOODS[saved.mood] or MOODS[1]
+
+  local tint = mood.tint or {1, 1, 1}
+
+  targetTint[1] = tint[1] * saved.light
+  targetTint[2] = tint[2] * saved.light
+  targetTint[3] = tint[3] * saved.light
+
+  targetSat = (mood.sat or 1) * saved.saturation
+  targetCon = (mood.con or 1) * saved.contrast
 end
 
-local function report()
-    local ok, found = scan()
-    local text = 'CSP ' .. tostring(ac.getPatchVersion()) .. ' (' .. tostring(ac.getPatchVersionCode()) .. ')\n'
-        .. 'scan ok: ' .. tostring(ok) .. '\n'
-        .. 'setWeatherTimeOffset: ' .. type(ac.setWeatherTimeOffset) .. '\n'
-        .. table.concat(found, '\n')
-    ac.setClipboardText(text)
-    result = 'Copied ' .. #found .. ' names. Paste them in the chat (Ctrl+V).'
+local function resetSettings()
+  saved.mood = 1
+  saved.light = 1.0
+  saved.saturation = 1.0
+  saved.contrast = 1.0
+
+  updateTarget()
 end
 
-local function testTime()
-    local before = clock()
-    local ok, err = pcall(function() ac.setWeatherTimeOffset(6 * 3600, true) end)
-    if not ok then result = 'Time test error: ' .. tostring(err) return end
-    result, check, wait = 'Testing...', before, 2
+local function smoothValue(current, target, dt)
+  local speed = saved.smooth and 4.0 or 1000.0
+  local factor = 1 - math.exp(-speed * math.max(dt, 0))
+  return current + (target - current) * factor
 end
+
+--========================================================
+-- APPLY COLOR CORRECTION
+--========================================================
+
+local function applyMood(dt)
+
+  updateTarget()
+
+  for i = 1, 3 do
+    currentTint[i] = smoothValue(
+      currentTint[i],
+      targetTint[i],
+      dt
+    )
+  end
+
+  currentSat = smoothValue(currentSat, targetSat, dt)
+  currentCon = smoothValue(currentCon, targetCon, dt)
+
+  local cc = ac.setColorCorrection()
+
+  cc:brightness(rgb(
+    currentTint[1],
+    currentTint[2],
+    currentTint[3]
+  ))
+
+  cc:saturation(currentSat)
+  cc:contrast(currentCon)
+end
+
+--========================================================
+-- UPDATE
+--========================================================
 
 function script.update(dt)
-    local down = ui.keyboardButtonDown(string.byte('I')) and not ac.getUI().wantCaptureKeyboard
-    if down and not lastDown then open = not open end
-    lastDown = down
 
-    if check then
-        wait = wait - dt
-        if wait <= 0 then
-            result = 'Time before ' .. check .. ', after ' .. clock()
-            check = nil
-        end
-    end
+  local down =
+    ui.keyboardButtonDown(KEY)
+    and not ac.getUI().wantCaptureKeyboard
+
+  if down and not lastDown then
+    open = not open
+  end
+
+  lastDown = down
+
+  applyMood(dt)
 end
 
+--========================================================
+-- USER INTERFACE
+--========================================================
+
 function script.drawUI()
-    if not open then return end
-    ui.toolWindow('drive_probe', vec2(450, 120), vec2(420, 220), false, true, function()
-        ui.text('DRIVE PROBE   time: ' .. clock())
-        ui.separator()
-        if ui.button('1) COPY REPORT', vec2(-1, 40)) then report() end
-        if ui.button('2) TEST TIME +6 HOURS', vec2(-1, 40)) then testTime() end
-        ui.textWrapped(result)
-    end)
+
+  if not open then return end
+
+  ui.toolWindow(
+    'drive_weather_v2',
+    vec2(450, 120),
+    vec2(330, 620),
+    false,
+    true,
+    function()
+
+      ui.text('DRIVE WEATHER')
+      ui.sameLine(210)
+
+      if ui.button('CLOSE') then
+        open = false
+      end
+
+      ui.separator()
+
+      ui.text('COLOR PRESETS')
+
+      for i, mood in ipairs(MOODS) do
+
+        local selected = saved.mood == i
+        local label = selected and '> ' .. mood.name or mood.name
+
+        if ui.button(label, vec2(-1, 32)) then
+          saved.mood = i
+        end
+
+      end
+
+      ui.separator()
+      ui.text('VISUAL CONTROLS')
+
+      ui.setNextItemWidth(-1)
+
+      saved.light = ui.slider(
+        '##light',
+        saved.light,
+        0.4,
+        1.6,
+        'Brightness: %.2f'
+      )
+
+      ui.setNextItemWidth(-1)
+
+      saved.saturation = ui.slider(
+        '##saturation',
+        saved.saturation,
+        0.0,
+        2.0,
+        'Saturation: %.2f'
+      )
+
+      ui.setNextItemWidth(-1)
+
+      saved.contrast = ui.slider(
+        '##contrast',
+        saved.contrast,
+        0.5,
+        1.8,
+        'Contrast: %.2f'
+      )
+
+      ui.separator()
+
+      if ui.checkbox('Smooth transitions', saved.smooth) then
+        saved.smooth = not saved.smooth
+      end
+
+      ui.separator()
+
+      if ui.button('RESET ALL SETTINGS', vec2(-1, 40)) then
+        resetSettings()
+      end
+
+      ui.separator()
+
+      ui.text('ACTIVE MOOD: ' .. MOODS[saved.mood].name)
+      ui.text('LOCAL VISUAL MODE')
+      ui.text('KEY: ' .. string.char(KEY))
+
+    end
+  )
 end
