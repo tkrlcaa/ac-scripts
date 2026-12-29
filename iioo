@@ -1,0 +1,71 @@
+-- DRIVE SKINS (CSP online script)
+local srv = ac.configValues({ skinKey = 'J' })
+local KEY = string.byte(string.upper(srv.skinKey))
+
+local function skinsDir(carIndex)
+    return ac.getFolder(ac.FolderID.ContentCars) .. '/' .. ac.getCarID(carIndex) .. '/skins'
+end
+
+local function listSkins(carIndex)
+    local dir, list = skinsDir(carIndex), {}
+    for _, name in ipairs(io.scanDir(dir, '*') or {}) do
+        if io.dirExists(dir .. '/' .. name) then list[#list + 1] = name end
+    end
+    table.sort(list)
+    return list
+end
+
+-- the name must be a real folder of that car (it can come from another player)
+local function applySkin(carIndex, name)
+    for _, skin in ipairs(listSkins(carIndex)) do
+        if skin == name then
+            ac.findNodes('carRoot:' .. carIndex):resetSkin():applySkin(skinsDir(carIndex) .. '/' .. name)
+            return true
+        end
+    end
+    return false
+end
+
+-- share the choice with other players
+local sendSkin = ac.OnlineEvent({
+    ac.StructItem.key('drive.skins'),
+    skin = ac.StructItem.string(64),
+}, function(sender, data)
+    if sender and sender.index ~= 0 then applySkin(sender.index, data.skin) end
+end)
+
+local open, lastDown, mySkins, current = false, false, nil, nil
+
+function script.update(dt)
+    local down = ui.keyboardButtonDown(KEY) and not ac.getUI().wantCaptureKeyboard
+    if down and not lastDown then
+        open = not open
+        if open then mySkins = listSkins(0) end
+    end
+    lastDown = down
+end
+
+local function content()
+    ui.text('SKINS')
+    ui.sameLine(300)
+    if ui.button('CLOSE') then open = false end
+    ui.separator()
+    ui.childWindow('##skinList', vec2(-1, -1), function()
+        local dir = skinsDir(0)
+        for i, name in ipairs(mySkins) do
+            ui.image(dir .. '/' .. name .. '/preview.jpg', vec2(160, 90))
+            ui.sameLine()
+            if ui.button((name == current and '> ' or '') .. name .. '##' .. i, vec2(-1, 90)) then
+                if applySkin(0, name) then
+                    current = name
+                    sendSkin({ skin = name }, true)
+                end
+            end
+        end
+    end)
+end
+
+function script.drawUI()
+    if not open then return end
+    ui.toolWindow('drive_skins_menu', vec2(40, 120), vec2(380, 500), false, true, content)
+end
