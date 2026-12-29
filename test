@@ -1,219 +1,113 @@
 
---========================================================
--- DRIVE WEATHER V2
--- Assetto Corsa / Custom Shaders Patch
--- Local visual color moods - player only
---========================================================
+--====================================================
+-- DRIVE WEATHER - REAL WEATHER CONTROL
+-- Assetto Corsa / CSP
+-- Local session weather override
+--====================================================
 
-local CONFIG = ac.configValues({
-  weatherKey = 'I'
+local cfg = ac.configValues({
+  key = 'I'
 })
 
-local KEY = string.byte(string.upper(CONFIG.weatherKey or 'I')) or 73
+local KEY = string.byte(string.upper(cfg.key or 'I')) or 73
 
---========================================================
--- COLOR PRESETS
---========================================================
-
-local MOODS = {
-  {
-    name = 'NORMAL',
-    tint = {1.00, 1.00, 1.00},
-    sat = 1.00, con = 1.00
-  },
-  {
-    name = 'SUNRISE',
-    tint = {1.08, 0.92, 0.85},
-    sat = 1.05, con = 0.95
-  },
-  {
-    name = 'SUNSET',
-    tint = {1.15, 0.80, 0.55},
-    sat = 1.15, con = 1.05
-  },
-  {
-    name = 'GOLDEN HOUR',
-    tint = {1.15, 1.02, 0.78},
-    sat = 1.18, con = 1.08
-  },
-  {
-    name = 'EVENING',
-    tint = {0.60, 0.55, 0.75},
-    sat = 0.90, con = 1.00
-  },
-  {
-    name = 'NIGHT',
-    tint = {0.20, 0.25, 0.42},
-    sat = 0.65, con = 1.10
-  },
-  {
-    name = 'MIDNIGHT',
-    tint = {0.35, 0.42, 0.65},
-    sat = 0.75, con = 1.20
-  },
-  {
-    name = 'CLOUDY',
-    tint = {0.78, 0.81, 0.86},
-    sat = 0.55, con = 0.88
-  },
-  {
-    name = 'FOG CINEMA',
-    tint = {0.82, 0.88, 0.92},
-    sat = 0.72, con = 0.90
-  },
-  {
-    name = 'VIVID',
-    tint = {1.00, 1.00, 1.00},
-    sat = 1.35, con = 1.10
-  },
-  {
-    name = 'CINEMATIC',
-    tint = {0.92, 0.98, 1.08},
-    sat = 0.85, con = 1.18
-  },
-  {
-    name = 'TEAL ORANGE',
-    tint = {1.08, 0.92, 0.78},
-    sat = 1.20, con = 1.15
-  }
+local weatherTypes = {
+  {name = 'CLEAR',       id = 15},
+  {name = 'FEW CLOUDS',  id = 16},
+  {name = 'SCATTERED',   id = 17},
+  {name = 'BROKEN',      id = 18},
+  {name = 'OVERCAST',    id = 19},
+  {name = 'MIST',        id = 21},
+  {name = 'FOG',         id = 22},
+  {name = 'RAIN',        id = 23},
+  {name = 'THUNDER',     id = 24}
 }
 
---========================================================
--- STORAGE
---========================================================
-
 local saved = ac.storage({
-  mood = 1,
-  light = 1.0,
-  saturation = 1.0,
-  contrast = 1.0,
-  smooth = true
+  weather = 1,
+  rain = 0,
+  wetness = 0,
+  water = 0,
+  wind = 10,
+  windDirection = 180,
+  humidity = 50,
+  pressure = 1013,
+  enabled = false
 })
 
-saved.mood = math.max(1, math.min(#MOODS, math.floor(saved.mood or 1)))
-saved.light = math.max(0.4, math.min(1.6, saved.light or 1.0))
-saved.saturation = math.max(0.0, math.min(2.0, saved.saturation or 1.0))
-saved.contrast = math.max(0.5, math.min(1.8, saved.contrast or 1.0))
-
---========================================================
--- STATE
---========================================================
-
 local open = false
-local lastDown = false
+local lastKey = false
+local conditions = ac.ConditionsSet()
 
-local currentTint = {1, 1, 1}
-local currentSat = 1
-local currentCon = 1
+local function setWeather(index)
+  local item = weatherTypes[index]
+  if not item then return end
 
-local targetTint = {1, 1, 1}
-local targetSat = 1
-local targetCon = 1
-
---========================================================
--- HELPERS
---========================================================
-
-local function clamp(v, minV, maxV)
-  return math.max(minV, math.min(maxV, v))
-end
-
-local function updateTarget()
-  local mood = MOODS[saved.mood] or MOODS[1]
-
-  local tint = mood.tint or {1, 1, 1}
-
-  targetTint[1] = tint[1] * saved.light
-  targetTint[2] = tint[2] * saved.light
-  targetTint[3] = tint[3] * saved.light
-
-  targetSat = (mood.sat or 1) * saved.saturation
-  targetCon = (mood.con or 1) * saved.contrast
-end
-
-local function resetSettings()
-  saved.mood = 1
-  saved.light = 1.0
-  saved.saturation = 1.0
-  saved.contrast = 1.0
-
-  updateTarget()
-end
-
-local function smoothValue(current, target, dt)
-  local speed = saved.smooth and 4.0 or 1000.0
-  local factor = 1 - math.exp(-speed * math.max(dt, 0))
-  return current + (target - current) * factor
-end
-
---========================================================
--- APPLY COLOR CORRECTION
---========================================================
-
-local function applyMood(dt)
-
-  updateTarget()
-
-  for i = 1, 3 do
-    currentTint[i] = smoothValue(
-      currentTint[i],
-      targetTint[i],
-      dt
+  if sim.isOnlineRace then
+    ac.setMessage(
+      'DRIVE WEATHER',
+      'Weather override is not available in this online session'
     )
+    return
   end
 
-  currentSat = smoothValue(currentSat, targetSat, dt)
-  currentCon = smoothValue(currentCon, targetCon, dt)
+  ac.getConditionsSetTo(conditions)
 
-  local cc = ac.setColorCorrection()
+  conditions.currentType = item.id
+  conditions.upcomingType = item.id
+  conditions.transition = 0
 
-  cc:brightness(rgb(
-    currentTint[1],
-    currentTint[2],
-    currentTint[3]
-  ))
+  conditions.rainIntensity = saved.rain / 100
+  conditions.rainWetness = saved.wetness / 100
+  conditions.rainWater = saved.water / 100
 
-  cc:saturation(currentSat)
-  cc:contrast(currentCon)
+  conditions.wind.direction = saved.windDirection
+  conditions.wind.speedFrom = saved.wind
+  conditions.wind.speedTo = saved.wind
+
+  conditions.humidity = saved.humidity / 100
+  conditions.pressure = saved.pressure * 1000
+
+  ac.overrideWeatherConditions(conditions)
+  saved.weather = index
+  saved.enabled = true
 end
 
---========================================================
--- UPDATE
---========================================================
+local function resetWeather()
+  if sim.isOnlineRace then
+    ac.setMessage('DRIVE WEATHER', 'Online override unavailable')
+    return
+  end
+
+  ac.overrideWeatherConditions(nil)
+  saved.enabled = false
+end
 
 function script.update(dt)
-
   local down =
     ui.keyboardButtonDown(KEY)
     and not ac.getUI().wantCaptureKeyboard
 
-  if down and not lastDown then
+  if down and not lastKey then
     open = not open
   end
 
-  lastDown = down
-
-  applyMood(dt)
+  lastKey = down
 end
 
---========================================================
--- USER INTERFACE
---========================================================
-
 function script.drawUI()
-
   if not open then return end
 
   ui.toolWindow(
-    'drive_weather_v2',
-    vec2(450, 120),
-    vec2(330, 620),
+    'drive_weather_real',
+    vec2(400, 100),
+    vec2(350, 650),
     false,
     true,
     function()
 
       ui.text('DRIVE WEATHER')
-      ui.sameLine(210)
+      ui.sameLine(250)
 
       if ui.button('CLOSE') then
         open = false
@@ -221,69 +115,113 @@ function script.drawUI()
 
       ui.separator()
 
-      ui.text('COLOR PRESETS')
+      if sim.isOnlineRace then
+        ui.text('ONLINE SESSION')
+        ui.text('Weather changes may be blocked')
+      else
+        ui.text('LOCAL WEATHER CONTROL')
+      end
 
-      for i, mood in ipairs(MOODS) do
+      ui.separator()
+      ui.text('WEATHER TYPES')
 
-        local selected = saved.mood == i
-        local label = selected and '> ' .. mood.name or mood.name
+      for i, item in ipairs(weatherTypes) do
+        local selected = saved.weather == i
 
-        if ui.button(label, vec2(-1, 32)) then
-          saved.mood = i
+        if ui.button(
+          (selected and '> ' or '') .. item.name,
+          vec2(-1, 32)
+        ) then
+          setWeather(i)
         end
-
       end
 
       ui.separator()
-      ui.text('VISUAL CONTROLS')
+      ui.text('RAIN CONTROL')
 
       ui.setNextItemWidth(-1)
-
-      saved.light = ui.slider(
-        '##light',
-        saved.light,
-        0.4,
-        1.6,
-        'Brightness: %.2f'
+      saved.rain = ui.slider(
+        '##rain',
+        saved.rain,
+        0,
+        100,
+        'Rain: %.0f%%'
       )
 
       ui.setNextItemWidth(-1)
-
-      saved.saturation = ui.slider(
-        '##saturation',
-        saved.saturation,
-        0.0,
-        2.0,
-        'Saturation: %.2f'
+      saved.wetness = ui.slider(
+        '##wetness',
+        saved.wetness,
+        0,
+        100,
+        'Wetness: %.0f%%'
       )
 
       ui.setNextItemWidth(-1)
+      saved.water = ui.slider(
+        '##water',
+        saved.water,
+        0,
+        100,
+        'Road water: %.0f%%'
+      )
 
-      saved.contrast = ui.slider(
-        '##contrast',
-        saved.contrast,
-        0.5,
-        1.8,
-        'Contrast: %.2f'
+      ui.separator()
+      ui.text('WIND CONTROL')
+
+      ui.setNextItemWidth(-1)
+      saved.wind = ui.slider(
+        '##wind',
+        saved.wind,
+        0,
+        100,
+        'Wind speed: %.0f km/h'
+      )
+
+      ui.setNextItemWidth(-1)
+      saved.windDirection = ui.slider(
+        '##direction',
+        saved.windDirection,
+        0,
+        360,
+        'Direction: %.0f°'
+      )
+
+      ui.separator()
+      ui.text('ATMOSPHERE')
+
+      ui.setNextItemWidth(-1)
+      saved.humidity = ui.slider(
+        '##humidity',
+        saved.humidity,
+        0,
+        100,
+        'Humidity: %.0f%%'
+      )
+
+      ui.setNextItemWidth(-1)
+      saved.pressure = ui.slider(
+        '##pressure',
+        saved.pressure,
+        800,
+        1200,
+        'Pressure: %.0f hPa'
       )
 
       ui.separator()
 
-      if ui.checkbox('Smooth transitions', saved.smooth) then
-        saved.smooth = not saved.smooth
+      if ui.button('APPLY WEATHER', vec2(-1, 40)) then
+        setWeather(saved.weather)
+      end
+
+      if ui.button('RESET WEATHER', vec2(-1, 35)) then
+        resetWeather()
       end
 
       ui.separator()
 
-      if ui.button('RESET ALL SETTINGS', vec2(-1, 40)) then
-        resetSettings()
-      end
-
-      ui.separator()
-
-      ui.text('ACTIVE MOOD: ' .. MOODS[saved.mood].name)
-      ui.text('LOCAL VISUAL MODE')
-      ui.text('KEY: ' .. string.char(KEY))
+      ui.text('DRIVE WEATHER V1')
+      ui.text('CSP WEATHER CONDITIONS')
 
     end
   )
