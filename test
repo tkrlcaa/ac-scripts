@@ -1,228 +1,53 @@
-
---====================================================
--- DRIVE WEATHER - REAL WEATHER CONTROL
--- Assetto Corsa / CSP
--- Local session weather override
---====================================================
+--========================================================
+-- DRIVE WEATHER ONLINE - LOCAL WEATHER OVERRIDE
+-- Assetto Corsa / CSP Online Script
+--
+-- Uses the same local CSP WeatherFX debug-override channel
+-- used by CSP's own CspDebug weather control.
+--
+-- IMPORTANT:
+--  * This is NOT ColorCorrection.
+--  * It writes to the local CSP process shared state.
+--  * It only works when CSP reports debugSupported = true.
+--  * Compatibility depends on the active WeatherFX controller.
+--========================================================
 
 local cfg = ac.configValues({
-  key = 'I'
+  weatherKey = 'I'
 })
 
-local KEY = string.byte(string.upper(cfg.key or 'I')) or 73
+local KEY = string.byte(string.upper(cfg.weatherKey or 'I')) or 73
 
-local weatherTypes = {
-  {name = 'CLEAR',       id = 15},
-  {name = 'FEW CLOUDS',  id = 16},
-  {name = 'SCATTERED',   id = 17},
-  {name = 'BROKEN',      id = 18},
-  {name = 'OVERCAST',    id = 19},
-  {name = 'MIST',        id = 21},
-  {name = 'FOG',         id = 22},
-  {name = 'RAIN',        id = 23},
-  {name = 'THUNDER',     id = 24}
-}
+-- CSP internal local override channel (same keys/fields as CspDebug).
+local weatherControl = ac.connect({
+  ac.StructItem.key('weatherFXDebugOverride'),
+  weatherType = ac.StructItem.byte(),
+  debugSupported = ac.StructItem.boolean()
+})
+
+local weatherExtra = ac.connect({
+  ac.StructItem.key('weatherFXDebugOverride.1'),
+  windDirection = ac.StructItem.float(),
+  windSpeedFrom = ac.StructItem.float(),
+  windSpeedTo = ac.StructItem.float(),
+  humidity = ac.StructItem.float(),
+  pressure = ac.StructItem.float(),
+  rainIntensity = ac.StructItem.float(),
+  rainWetness = ac.StructItem.float(),
+  rainWater = ac.StructItem.float()
+})
 
 local saved = ac.storage({
-  weather = 1,
-  rain = 0,
-  wetness = 0,
-  water = 0,
-  wind = 10,
+  selected = 255,
+  rain = 0.65,
+  wetness = 0.65,
+  water = 0.25,
   windDirection = 180,
-  humidity = 50,
-  pressure = 1013,
-  enabled = false
+  windSpeed = 10,
+  humidity = 0.60,
+  pressure = 101325
 })
 
 local open = false
 local lastKey = false
-local conditions = ac.ConditionsSet()
-
-local function setWeather(index)
-  local item = weatherTypes[index]
-  if not item then return end
-
-  if sim.isOnlineRace then
-    ac.setMessage(
-      'DRIVE WEATHER',
-      'Weather override is not available in this online session'
-    )
-    return
-  end
-
-  ac.getConditionsSetTo(conditions)
-
-  conditions.currentType = item.id
-  conditions.upcomingType = item.id
-  conditions.transition = 0
-
-  conditions.rainIntensity = saved.rain / 100
-  conditions.rainWetness = saved.wetness / 100
-  conditions.rainWater = saved.water / 100
-
-  conditions.wind.direction = saved.windDirection
-  conditions.wind.speedFrom = saved.wind
-  conditions.wind.speedTo = saved.wind
-
-  conditions.humidity = saved.humidity / 100
-  conditions.pressure = saved.pressure * 1000
-
-  ac.overrideWeatherConditions(conditions)
-  saved.weather = index
-  saved.enabled = true
-end
-
-local function resetWeather()
-  if sim.isOnlineRace then
-    ac.setMessage('DRIVE WEATHER', 'Online override unavailable')
-    return
-  end
-
-  ac.overrideWeatherConditions(nil)
-  saved.enabled = false
-end
-
-function script.update(dt)
-  local down =
-    ui.keyboardButtonDown(KEY)
-    and not ac.getUI().wantCaptureKeyboard
-
-  if down and not lastKey then
-    open = not open
-  end
-
-  lastKey = down
-end
-
-function script.drawUI()
-  if not open then return end
-
-  ui.toolWindow(
-    'drive_weather_real',
-    vec2(400, 100),
-    vec2(350, 650),
-    false,
-    true,
-    function()
-
-      ui.text('DRIVE WEATHER')
-      ui.sameLine(250)
-
-      if ui.button('CLOSE') then
-        open = false
-      end
-
-      ui.separator()
-
-      if sim.isOnlineRace then
-        ui.text('ONLINE SESSION')
-        ui.text('Weather changes may be blocked')
-      else
-        ui.text('LOCAL WEATHER CONTROL')
-      end
-
-      ui.separator()
-      ui.text('WEATHER TYPES')
-
-      for i, item in ipairs(weatherTypes) do
-        local selected = saved.weather == i
-
-        if ui.button(
-          (selected and '> ' or '') .. item.name,
-          vec2(-1, 32)
-        ) then
-          setWeather(i)
-        end
-      end
-
-      ui.separator()
-      ui.text('RAIN CONTROL')
-
-      ui.setNextItemWidth(-1)
-      saved.rain = ui.slider(
-        '##rain',
-        saved.rain,
-        0,
-        100,
-        'Rain: %.0f%%'
-      )
-
-      ui.setNextItemWidth(-1)
-      saved.wetness = ui.slider(
-        '##wetness',
-        saved.wetness,
-        0,
-        100,
-        'Wetness: %.0f%%'
-      )
-
-      ui.setNextItemWidth(-1)
-      saved.water = ui.slider(
-        '##water',
-        saved.water,
-        0,
-        100,
-        'Road water: %.0f%%'
-      )
-
-      ui.separator()
-      ui.text('WIND CONTROL')
-
-      ui.setNextItemWidth(-1)
-      saved.wind = ui.slider(
-        '##wind',
-        saved.wind,
-        0,
-        100,
-        'Wind speed: %.0f km/h'
-      )
-
-      ui.setNextItemWidth(-1)
-      saved.windDirection = ui.slider(
-        '##direction',
-        saved.windDirection,
-        0,
-        360,
-        'Direction: %.0f°'
-      )
-
-      ui.separator()
-      ui.text('ATMOSPHERE')
-
-      ui.setNextItemWidth(-1)
-      saved.humidity = ui.slider(
-        '##humidity',
-        saved.humidity,
-        0,
-        100,
-        'Humidity: %.0f%%'
-      )
-
-      ui.setNextItemWidth(-1)
-      saved.pressure = ui.slider(
-        '##pressure',
-        saved.pressure,
-        800,
-        1200,
-        'Pressure: %.0f hPa'
-      )
-
-      ui.separator()
-
-      if ui.button('APPLY WEATHER', vec2(-1, 40)) then
-        setWeather(saved.weather)
-      end
-
-      if ui.button('RESET WEATHER', vec2(-1, 35)) then
-        resetWeather()
-      end
-
-      ui.separator()
-
-      ui.text('DRIVE WEATHER V1')
-      ui.text('CSP WEATHER CONDITIONS')
-
-    end
-  )
-end
+local status = 'WAITING FOR CSP WEATHERFX'
