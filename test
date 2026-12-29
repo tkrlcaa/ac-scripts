@@ -1,0 +1,70 @@
+-- DRIVE PROBE: temporary test, shows what this CSP version accepts from online scripts
+local open, lastDown = false, false
+local result = 'Press a button'
+local check, wait = nil, 0
+
+local WORDS = { 'weather', 'time', 'sun', 'sky', 'fog', 'cloud', 'rain', 'wet', 'colorcorr', 'exposure' }
+
+local function clock()
+    local sim = ac.getSim()
+    return string.format('%02d:%02d', sim.timeHours, sim.timeMinutes)
+end
+
+local function scan()
+    local found = {}
+    local ok = pcall(function()
+        for name, value in pairs(ac) do
+            local low = tostring(name):lower()
+            for _, word in ipairs(WORDS) do
+                if type(value) == 'function' and low:find(word, 1, true) then
+                    found[#found + 1] = 'ac.' .. name
+                    break
+                end
+            end
+        end
+    end)
+    table.sort(found)
+    return ok, found
+end
+
+local function report()
+    local ok, found = scan()
+    local text = 'CSP ' .. tostring(ac.getPatchVersion()) .. ' (' .. tostring(ac.getPatchVersionCode()) .. ')\n'
+        .. 'scan ok: ' .. tostring(ok) .. '\n'
+        .. 'setWeatherTimeOffset: ' .. type(ac.setWeatherTimeOffset) .. '\n'
+        .. table.concat(found, '\n')
+    ac.setClipboardText(text)
+    result = 'Copied ' .. #found .. ' names. Paste them in the chat (Ctrl+V).'
+end
+
+local function testTime()
+    local before = clock()
+    local ok, err = pcall(function() ac.setWeatherTimeOffset(6 * 3600, true) end)
+    if not ok then result = 'Time test error: ' .. tostring(err) return end
+    result, check, wait = 'Testing...', before, 2
+end
+
+function script.update(dt)
+    local down = ui.keyboardButtonDown(string.byte('I')) and not ac.getUI().wantCaptureKeyboard
+    if down and not lastDown then open = not open end
+    lastDown = down
+
+    if check then
+        wait = wait - dt
+        if wait <= 0 then
+            result = 'Time before ' .. check .. ', after ' .. clock()
+            check = nil
+        end
+    end
+end
+
+function script.drawUI()
+    if not open then return end
+    ui.toolWindow('drive_probe', vec2(450, 120), vec2(420, 220), false, true, function()
+        ui.text('DRIVE PROBE   time: ' .. clock())
+        ui.separator()
+        if ui.button('1) COPY REPORT', vec2(-1, 40)) then report() end
+        if ui.button('2) TEST TIME +6 HOURS', vec2(-1, 40)) then testTime() end
+        ui.textWrapped(result)
+    end)
+end
