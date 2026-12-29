@@ -15,11 +15,24 @@ local function listSkins(carIndex)
     return list
 end
 
+-- texture name -> file path (older CSP versions do not accept a folder)
+local function skinTextures(dir)
+    local textures = {}
+    for _, file in ipairs(io.scanDir(dir, '*') or {}) do
+        local low = file:lower()
+        local image = low:match('%.dds$') or low:match('%.png$') or low:match('%.jpe?g$')
+        if image and low ~= 'preview.jpg' and low ~= 'livery.png' then
+            textures[file] = dir .. '/' .. file
+        end
+    end
+    return textures
+end
+
 -- the name must be a real folder of that car (it can come from another player)
 local function applySkin(carIndex, name)
     for _, skin in ipairs(listSkins(carIndex)) do
         if skin == name then
-            ac.findNodes('carRoot:' .. carIndex):resetSkin():applySkin(skinsDir(carIndex) .. '/' .. name)
+            ac.findNodes('carRoot:' .. carIndex):resetSkin():applySkin(skinTextures(skinsDir(carIndex) .. '/' .. name))
             return true
         end
     end
