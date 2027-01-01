@@ -1,0 +1,76 @@
+-- DRIVE CARS (CSP online script): change car without leaving the server manually
+local srv = ac.configValues({ carKey = 'B' })
+local KEY = string.byte(string.upper(srv.carKey))
+
+local open, lastDown = false, false
+local cars, status, picked = {}, '', nil
+
+local function carDir(id)
+    return ac.getFolder(ac.FolderID.ContentCars) .. '/' .. id
+end
+
+local function preview(id)
+    local dir = carDir(id) .. '/skins'
+    for _, name in ipairs(io.scanDir(dir, '*') or {}) do
+        if io.dirExists(dir .. '/' .. name) then return dir .. '/' .. name .. '/preview.jpg' end
+    end
+end
+
+local function loadCars()
+    cars, picked, status = {}, nil, 'Loading...'
+    local url = 'http://' .. ac.getServerIP() .. ':' .. ac.getServerPortHTTP() .. '/JSON|'
+    web.get(url, function(err, response)
+        local ok, data = pcall(function() return JSON.parse(response.body) end)
+        if err or not ok or not data or not data.Cars then
+            status = 'Could not get the car list: ' .. tostring(err)
+            return
+        end
+        local byId = {}
+        for _, slot in ipairs(data.Cars) do
+            local car = byId[slot.Model]
+            if not car and io.dirExists(carDir(slot.Model)) then
+                car = { id = slot.Model, free = 0, image = preview(slot.Model) }
+                byId[slot.Model] = car
+                cars[#cars + 1] = car
+            end
+            if car and not slot.IsConnected then car.free = car.free + 1 end
+        end
+        table.sort(cars, function(a, b) return a.id < b.id end)
+        status = #cars .. ' cars'
+    end)
+end
+
+function script.update(dt)
+    local down = ui.keyboardButtonDown(KEY) and not ac.getUI().wantCaptureKeyboard
+    if down and not lastDown then
+        open = not open
+        if open then loadCars() end
+    end
+    lastDown = down
+end
+
+local function content()
+    ui.text('CARS   ' .. status)
+    ui.sameLine(340)
+    if ui.button('CLOSE') then open = false end
+    ui.separator()
+    if picked then
+        ui.textWrapped('Change to ' .. picked .. '? The game will reload.')
+        if ui.button('YES, CHANGE', vec2(-1, 40)) then ac.reconnectTo({ carID = picked }) end
+        if ui.button('NO', vec2(-1, 40)) then picked = nil end
+        return
+    end
+    ui.childWindow('##carList', vec2(-1, -1), function()
+        local current = ac.getCarID(0)
+        for i, car in ipairs(cars) do
+            if car.image then ui.image(car.image, vec2(160, 90)) ui.sameLine() end
+            local note = car.id == current and ' (your car)' or car.free == 0 and ' (full)' or ''
+            if ui.button(car.id .. note .. '##' .. i, vec2(-1, 90)) and note == '' then picked = car.id end
+        end
+    end)
+end
+
+function script.drawUI()
+    if not open then return end
+    ui.toolWindow('drive_cars_menu', vec2(40, 120), vec2(420, 520), false, true, content)
+end
