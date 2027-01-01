@@ -40,7 +40,33 @@ local function loadCars()
     end)
 end
 
+-- keep the player's place across the reload
+local spot = ac.storage{ time = 0, server = '', pos = vec3(), look = vec3() }
+local restoreWait = 3
+
+local function serverKey()
+    return ac.getServerIP() .. ':' .. ac.getServerPortHTTP()
+end
+
+local function changeCar(id)
+    local car = ac.getCar(0)
+    spot.pos, spot.look = car.position:clone(), car.look:clone()
+    spot.server, spot.time = serverKey(), os.time()
+    ac.reconnectTo({ carID = id })
+end
+
+local function restorePlace(dt)
+    if spot.time == 0 then return end
+    if os.time() - spot.time > 300 or spot.server ~= serverKey() then spot.time = 0 return end
+    restoreWait = restoreWait - dt
+    if restoreWait > 0 then return end
+    physics.setCarPosition(0, spot.pos + vec3(0, 0.3, 0), -spot.look)
+    physics.setCarVelocity(0, vec3())
+    spot.time = 0
+end
+
 function script.update(dt)
+    restorePlace(dt)
     local down = ui.keyboardButtonDown(KEY) and not ac.getUI().wantCaptureKeyboard
     if down and not lastDown then
         open = not open
@@ -56,7 +82,7 @@ local function content()
     ui.separator()
     if picked then
         ui.textWrapped('Change to ' .. picked .. '? The game will reload.')
-        if ui.button('YES, CHANGE', vec2(-1, 40)) then ac.reconnectTo({ carID = picked }) end
+        if ui.button('YES, CHANGE', vec2(-1, 40)) then changeCar(picked) end
         if ui.button('NO', vec2(-1, 40)) then picked = nil end
         return
     end
