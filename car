@@ -1,99 +1,179 @@
--- DRIVE CARS (CSP online script): change car without leaving the server manually
-local srv = ac.configValues({ carKey = 'B' })
-local KEY = string.byte(string.upper(srv.carKey))
+-- DRIVE CARS (CSP online script) - rewritten
+-- Purpose: pick another car from the server's car list and reconnect to it.
+-- NOTE: Real car change in AC always goes through ac.reconnectTo() -> the game
+--       will reload the session. There is no client-side Lua way to swap the
+--       car model live without a reconnect.
 
-local open, lastDown = false, false
-local cars, status, picked = {}, '', nil
+local CFG = ac.configValues({
+    carKey = 'B',          -- key that opens/closes the menu
+    previewW = 160,
+    previewH = 90,
+})
+
+local KEY = string.byte(string.upper(CFG.carKey))
+
+-- state
+local open      = false
+local lastDown  = false
+local cars      = {}
+local status    = ''
+local picked    = nil
+local changing  = false
+local loadToken = 0
+
+--------------------------------------------------------------------------------
+-- helpers
+--------------------------------------------------------------------------------
 
 local function carDir(id)
     return ac.getFolder(ac.FolderID.ContentCars) .. '/' .. id
 end
 
-local function preview(id)
-    local dir = carDir(id) .. '/skins'
-    for _, name in ipairs(io.scanDir(dir, '*') or {}) do
-        if io.dirExists(dir .. '/' .. name) then return dir .. '/' .. name .. '/preview.jpg' end
+local function findPreview(id)
+    local skins = carDir(id) .. '/skins'
+    for _, name in ipairs(io.scanDir(skins, '*') or {}) do
+        local p = skins .. '/' .. name .. '/preview.jpg'
+        if io.fileExists(p) then return p end
     end
+    return nil
 end
 
+local function resetList(msg)
+    cars, picked, changing = {}, nil, false
+    status = msg or ''
+end
+
+--------------------------------------------------------------------------------
+-- loading the car list from the server
+--------------------------------------------------------------------------------
+
 local function loadCars()
-    cars, picked, status = {}, nil, 'Loading...'
+    loadToken = loadToken + 1
+    local token = loadToken
+    resetList('Loading...')
+
     local url = 'http://' .. ac.getServerIP() .. ':' .. ac.getServerPortHTTP() .. '/JSON|'
+
     web.get(url, function(err, response)
-        local ok, data = pcall(function() return JSON.parse(response.body) end)
-        if err or not ok or not data or not data.Cars then
-            status = 'Could not get the car list: ' .. tostring(err)
+        -- ignore stale callbacks
+        if token ~= loadToken then return end
+
+        if err or not response or not response.body then
+            status = 'Failed to load car list'
             return
         end
+
+        local ok, data = pcall(function() return JSON.parse(response.body) end)
+        if not ok or not data or not data.Cars then
+            status = 'Invalid car list from server'
+            return
+        end
+
         local byId = {}
         for _, slot in ipairs(data.Cars) do
-            local car = byId[slot.Model]
-            if not car and io.dirExists(carDir(slot.Model)) then
-                car = { id = slot.Model, free = 0, image = preview(slot.Model) }
-                byId[slot.Model] = car
-                cars[#cars + 1] = car
+            local id = slot.Model
+            if id and io.dirExists(carDir(id)) then
+                local car = byId[id]
+                if not car then
+                    car = { id = id, free = 0, image = findPreview(id) }
+                    byId[id] = car
+                    cars[#cars + 1] = car
+                end
+                if not slot.IsConnected then
+                    car.free = car.free + 1
+                end
             end
-            if car and not slot.IsConnected then car.free = car.free + 1 end
         end
+
         table.sort(cars, function(a, b) return a.id < b.id end)
-        status = #cars .. ' cars'
+        status = #cars .. ' car' .. (#cars == 1 and '' or 's')
     end)
 end
 
--- keep the player's place across the reload
-local spot = ac.storage{ time = 0, server = '', pos = vec3(), look = vec3() }
-local restoreWait = 3
-
-local function serverKey()
-    return ac.getServerIP() .. ':' .. ac.getServerPortHTTP()
-end
-
-local function changeCar(id)
-    local car = ac.getCar(0)
-    spot.pos, spot.look = car.position:clone(), car.look:clone()
-    spot.server, spot.time = serverKey(), os.time()
-    ac.reconnectTo({ carID = id })
-end
-
-local function restorePlace(dt)
-    if spot.time == 0 then return end
-    if os.time() - spot.time > 300 or spot.server ~= serverKey() then spot.time = 0 return end
-    restoreWait = restoreWait - dt
-    if restoreWait > 0 then return end
-    physics.setCarPosition(0, spot.pos + vec3(0, 0.3, 0), -spot.look)
-    physics.setCarVelocity(0, vec3())
-    spot.time = 0
-end
+--------------------------------------------------------------------------------
+-- input: toggle menu with the configured key
+--------------------------------------------------------------------------------
 
 function script.update(dt)
-    restorePlace(dt)
     local down = ui.keyboardButtonDown(KEY) and not ac.getUI().wantCaptureKeyboard
     if down and not lastDown then
         open = not open
-        if open then loadCars() end
+        if open then
+            loadCars()
+        else
+            resetList()
+        end
     end
     lastDown = down
+end
+
+--------------------------------------------------------------------------------
+-- UI
+--------------------------------------------------------------------------------
+
+local function drawConfirm()
+    ui.textWrapped('Change to "' .. picked .. '"?')
+    ui.textWrapped('The session will reload and you will be put back in the car.')
+
+    ui.spacing()
+
+    if ui.button('YES, CHANGE', vec2(-1, 40)) and not changing then
+        changing = true
+        open = false
+        ac.reconnectTo({ carID = picked })
+        return
+    end
+
+    if not changing and ui.button('NO', vec2(-1, 40)) then
+        picked = nil
+    end
+
+    if changing then
+        ui.text('Reconnecting...')
+    end
+end
+
+local function drawCarList()
+    local current = ac.getCarID(0)
+
+    ui.childWindow('##carList', vec2(-1, -1), function()
+        if #cars == 0 then
+            ui.text(status ~= '' and status or 'No cars available')
+            return
+        end
+
+        for i, car in ipairs(cars) do
+            if car.image then
+                ui.image(car.image, vec2(CFG.previewW, CFG.previewH))
+                ui.sameLine()
+            end
+
+            local isCurrent = (car.id == current)
+            local isFull    = (car.free == 0)
+            local suffix    = isCurrent and ' (your car)' or isFull and ' (full)' or ''
+
+            local clickable = not isCurrent and not isFull
+            if ui.button(car.id .. suffix .. '##car_' .. i, vec2(-1, CFG.previewH)) and clickable then
+                picked = car.id
+            end
+        end
+    end)
 end
 
 local function content()
     ui.text('CARS   ' .. status)
     ui.sameLine(340)
-    if ui.button('CLOSE') then open = false end
-    ui.separator()
-    if picked then
-        ui.textWrapped('Change to ' .. picked .. '? The game will reload.')
-        if ui.button('YES, CHANGE', vec2(-1, 40)) then changeCar(picked) end
-        if ui.button('NO', vec2(-1, 40)) then picked = nil end
-        return
+    if ui.button('CLOSE') then
+        open = false
+        resetList()
     end
-    ui.childWindow('##carList', vec2(-1, -1), function()
-        local current = ac.getCarID(0)
-        for i, car in ipairs(cars) do
-            if car.image then ui.image(car.image, vec2(160, 90)) ui.sameLine() end
-            local note = car.id == current and ' (your car)' or car.free == 0 and ' (full)' or ''
-            if ui.button(car.id .. note .. '##' .. i, vec2(-1, 90)) and note == '' then picked = car.id end
-        end
-    end)
+    ui.separator()
+
+    if picked then
+        drawConfirm()
+    else
+        drawCarList()
+    end
 end
 
 function script.drawUI()
